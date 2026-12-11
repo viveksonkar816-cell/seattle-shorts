@@ -1,0 +1,97 @@
+name: render-chicago-v1
+on: workflow_dispatch
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack the project zip if it was uploaded as a zip
+        run: if [ -f chicago_v1.zip ]; then unzip -oq chicago_v1.zip; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: chromium path
+        run: echo "CHROMIUM_BIN=$(node -e "import('@sparticuz/chromium').then(async m=>console.log(await m.default.executablePath()))")" >> $GITHUB_ENV
+      - name: 3-frame smoke test (opening, gate, loop end)
+        run: |
+          chmod +x scripts/chrome-wrap.sh
+          for f in 0 1545 2012; do
+            npx remotion still src/index.ts ChicagoShort out/smoke_$f.jpg --frame=$f --scale=0.3333 --image-format=jpeg \
+              --browser-executable="$PWD/scripts/chrome-wrap.sh" --gl=angle --timeout=240000
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke
+          path: out
+  render:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: 0, a: 0, b: 100 }
+          - { n: 1, a: 101, b: 201 }
+          - { n: 2, a: 202, b: 302 }
+          - { n: 3, a: 303, b: 403 }
+          - { n: 4, a: 404, b: 504 }
+          - { n: 5, a: 505, b: 605 }
+          - { n: 6, a: 606, b: 706 }
+          - { n: 7, a: 707, b: 807 }
+          - { n: 8, a: 808, b: 908 }
+          - { n: 9, a: 909, b: 1009 }
+          - { n: 10, a: 1010, b: 1110 }
+          - { n: 11, a: 1111, b: 1211 }
+          - { n: 12, a: 1212, b: 1312 }
+          - { n: 13, a: 1313, b: 1413 }
+          - { n: 14, a: 1414, b: 1514 }
+          - { n: 15, a: 1515, b: 1615 }
+          - { n: 16, a: 1616, b: 1716 }
+          - { n: 17, a: 1717, b: 1817 }
+          - { n: 18, a: 1818, b: 1918 }
+          - { n: 19, a: 1919, b: 2012 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack the project zip if it was uploaded as a zip
+        run: if [ -f chicago_v1.zip ]; then unzip -oq chicago_v1.zip; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: chromium path
+        run: echo "CHROMIUM_BIN=$(node -e "import('@sparticuz/chromium').then(async m=>console.log(await m.default.executablePath()))")" >> $GITHUB_ENV
+      - name: render slice ${{ matrix.n }} (frames ${{ matrix.a }}-${{ matrix.b }}) at 720x1280
+        run: |
+          chmod +x scripts/chrome-wrap.sh
+          npx remotion render src/index.ts ChicagoShort out/slice_${{ matrix.n }}.mp4 --frames=${{ matrix.a }}-${{ matrix.b }} \
+            --codec=h264 --crf=18 --scale=0.6667 --concurrency=1 --timeout=240000 \
+            --browser-executable="$PWD/scripts/chrome-wrap.sh" --gl=angle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slice_${{ matrix.n }}
+          path: out/slice_${{ matrix.n }}.mp4
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack the project zip if it was uploaded as a zip
+        run: if [ -f chicago_v1.zip ]; then unzip -oq chicago_v1.zip; fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+          pattern: slice_*
+          merge-multiple: true
+      - run: sudo apt-get install -y ffmpeg
+      - name: join slices and add the voice + music mix
+        run: |
+          for i in $(seq 0 19); do echo "file 'parts/slice_$i.mp4'"; done > list.txt
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy video_only.mp4
+          ffmpeg -y -i video_only.mp4 -i audio/mix.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest chicago_river_final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chicago_river_final
+          path: chicago_river_final.mp4
