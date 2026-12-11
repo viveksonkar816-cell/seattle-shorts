@@ -1,0 +1,117 @@
+name: render-chicago-v2
+on:
+  workflow_dispatch:
+    inputs:
+      old_run:
+        description: "Number at the end of the OLD run's web address (it holds the 4 finished slices)"
+        required: true
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { a: 0, b: 46 }
+          - { a: 47, b: 93 }
+          - { a: 94, b: 139 }
+          - { a: 140, b: 186 }
+          - { a: 187, b: 233 }
+          - { a: 234, b: 302 }
+          - { a: 404, b: 471 }
+          - { a: 472, b: 538 }
+          - { a: 539, b: 605 }
+          - { a: 707, b: 807 }
+          - { a: 808, b: 908 }
+          - { a: 909, b: 1009 }
+          - { a: 1111, b: 1211 }
+          - { a: 1212, b: 1312 }
+          - { a: 1313, b: 1413 }
+          - { a: 1414, b: 1514 }
+          - { a: 1616, b: 1715 }
+          - { a: 1716, b: 1814 }
+          - { a: 1815, b: 1913 }
+          - { a: 1914, b: 2012 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack the project zip if it was uploaded as a zip
+        run: if [ -f chicago_v2.zip ]; then unzip -oq chicago_v2.zip; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: chromium path
+        run: echo "CHROMIUM_BIN=$(node -e "import('@sparticuz/chromium').then(async m=>console.log(await m.default.executablePath()))")" >> $GITHUB_ENV
+      - name: render frames ${{ matrix.a }}-${{ matrix.b }} at 720x1280
+        run: |
+          chmod +x scripts/chrome-wrap.sh
+          npx remotion render src/index.ts ChicagoShort out/part_${{ matrix.a }}_${{ matrix.b }}.mp4 --frames=${{ matrix.a }}-${{ matrix.b }} \
+            --codec=h264 --crf=18 --scale=0.6667 --concurrency=1 --timeout=240000 \
+            --browser-executable="$PWD/scripts/chrome-wrap.sh" --gl=angle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part_${{ matrix.a }}_${{ matrix.b }}
+          path: out/part_${{ matrix.a }}_${{ matrix.b }}.mp4
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack the project zip if it was uploaded as a zip
+        run: if [ -f chicago_v2.zip ]; then unzip -oq chicago_v2.zip; fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+          pattern: part_*
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: slice_3
+          path: old
+          run-id: ${{ inputs.old_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: slice_6
+          path: old
+          run-id: ${{ inputs.old_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: slice_10
+          path: old
+          run-id: ${{ inputs.old_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: slice_15
+          path: old
+          run-id: ${{ inputs.old_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: sudo apt-get install -y ffmpeg
+      - name: join everything in frame order and add the voice + music mix
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, subprocess
+          items = []
+          for f in glob.glob("parts/part_*.mp4"):
+              items.append((int(re.search(r"part_(\d+)_", f).group(1)), f))
+          for a, n in [(303, "slice_3"), (606, "slice_6"), (1010, "slice_10"), (1515, "slice_15")]:
+              items.append((a, f"old/{n}.mp4"))
+          items.sort()
+          total = 0
+          with open("list.txt", "w") as out:
+              for a, f in items:
+                  n = int(subprocess.check_output(["ffprobe","-v","error","-count_frames","-select_streams","v:0","-show_entries","stream=nb_read_frames","-of","csv=p=0",f]).decode().strip())
+                  print(a, f, n); total += n
+                  out.write(f"file '{os.path.abspath(f)}'\n")
+          print("TOTAL FRAMES", total, "(expected 2013)")
+          assert total == 2013, "frame count mismatch"
+          PY
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy video_only.mp4
+          ffmpeg -y -i video_only.mp4 -i audio/mix.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest chicago_river_final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chicago_river_final
+          path: chicago_river_final.mp4
