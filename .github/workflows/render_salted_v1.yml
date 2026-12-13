@@ -1,0 +1,112 @@
+name: render-salted-v1
+# Renders "The Prisoner Who Salted His Bars" (720x1280, 74.74 s) from salted_v1.zip in 20 parallel slices.
+# Run it from the Actions tab: render-salted-v1 -> Run workflow. The finished MP4 is the artifact "salted-short-720p".
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: unpack
+        run: |
+          mkdir proj
+          unzip -q salted_v1.zip -d proj
+      - name: install
+        working-directory: proj
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund @sparticuz/chromium@158.0.0
+          bash scripts/make-wrapper.sh
+      - name: smoke test (3 frames of the crumble shot)
+        working-directory: proj
+        run: |
+          npx remotion render src/index.ts BridgeShort smoke.mp4 --frames=2190-2192 --scale=0.6667 --gl=angle --browser-executable="$PWD/chromium-wrapper.sh" --concurrency=1 --codec=h264 --muted --timeout=280000 --log=warn
+          ls -la smoke.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke
+          path: proj/smoke.mp4
+
+  render:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tag: "00", a: 0, b: 112 }
+          - { tag: "01", a: 113, b: 225 }
+          - { tag: "02", a: 226, b: 338 }
+          - { tag: "03", a: 339, b: 451 }
+          - { tag: "04", a: 452, b: 564 }
+          - { tag: "05", a: 565, b: 677 }
+          - { tag: "06", a: 678, b: 790 }
+          - { tag: "07", a: 791, b: 903 }
+          - { tag: "08", a: 904, b: 1016 }
+          - { tag: "09", a: 1017, b: 1129 }
+          - { tag: "10", a: 1130, b: 1242 }
+          - { tag: "11", a: 1243, b: 1355 }
+          - { tag: "12", a: 1356, b: 1468 }
+          - { tag: "13", a: 1469, b: 1581 }
+          - { tag: "14", a: 1582, b: 1694 }
+          - { tag: "15", a: 1695, b: 1807 }
+          - { tag: "16", a: 1808, b: 1920 }
+          - { tag: "17", a: 1921, b: 2033 }
+          - { tag: "18", a: 2034, b: 2146 }
+          - { tag: "19", a: 2147, b: 2242 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: unpack
+        run: |
+          mkdir proj
+          unzip -q salted_v1.zip -d proj
+      - name: install
+        working-directory: proj
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund @sparticuz/chromium@158.0.0
+          bash scripts/make-wrapper.sh
+      - name: render frames ${{ matrix.a }}-${{ matrix.b }}
+        working-directory: proj
+        run: |
+          npx remotion render src/index.ts BridgeShort part_${{ matrix.tag }}.mp4 --frames=${{ matrix.a }}-${{ matrix.b }} --scale=0.6667 --gl=angle --browser-executable="$PWD/chromium-wrapper.sh" --concurrency=1 --codec=h264 --crf=18 --pixel-format=yuv420p --muted --timeout=280000 --log=warn
+          ls -la part_${{ matrix.tag }}.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.tag }}
+          path: proj/part_${{ matrix.tag }}.mp4
+
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack audio
+        run: |
+          mkdir proj
+          unzip -q salted_v1.zip -d proj
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          merge-multiple: true
+          path: parts
+      - name: join slices and add the sound
+        run: |
+          ls parts | sort
+          for f in $(ls parts | sort); do echo "file 'parts/$f'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -i proj/mix.m4a -map 0:v -map 1:a -c:v copy -c:a copy -shortest salted_short_720p.mp4
+          ffprobe -v error -show_entries format=duration:stream=width,height,nb_frames -of default=nw=1 salted_short_720p.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: salted-short-720p
+          path: salted_short_720p.mp4
