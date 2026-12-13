@@ -1,0 +1,128 @@
+name: render-v6
+# "The Prisoner Who Salted His Bars": 720x1280, 74.74 s, rendered in 20 slices, then joined with the sound.
+# Run: Actions -> render-v6 -> Run workflow. Leave "slices" = all the first time.
+# If some slices fail, run again with slices = e.g. 12,13 : the other slices are taken from the earlier run automatically.
+# Needs salted_v4.zip in the repo root. Result: artifact "salted-short-720p".
+on:
+  workflow_dispatch:
+    inputs:
+      slices:
+        description: "which slices to render: all, or a list like 12,13"
+        required: false
+        default: "all"
+      old_run_id:
+        description: "optional: run id to take the other slices from (empty = latest earlier run of render-v6)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tag: "00", a: 0, b: 112 }
+          - { tag: "01", a: 113, b: 225 }
+          - { tag: "02", a: 226, b: 338 }
+          - { tag: "03", a: 339, b: 451 }
+          - { tag: "04", a: 452, b: 564 }
+          - { tag: "05", a: 565, b: 677 }
+          - { tag: "06", a: 678, b: 790 }
+          - { tag: "07", a: 791, b: 903 }
+          - { tag: "08", a: 904, b: 1016 }
+          - { tag: "09", a: 1017, b: 1129 }
+          - { tag: "10", a: 1130, b: 1242 }
+          - { tag: "11", a: 1243, b: 1355 }
+          - { tag: "12", a: 1356, b: 1468 }
+          - { tag: "13", a: 1469, b: 1581 }
+          - { tag: "14", a: 1582, b: 1694 }
+          - { tag: "15", a: 1695, b: 1807 }
+          - { tag: "16", a: 1808, b: 1920 }
+          - { tag: "17", a: 1921, b: 2033 }
+          - { tag: "18", a: 2034, b: 2146 }
+          - { tag: "19", a: 2147, b: 2242 }
+    steps:
+      - name: is this slice selected?
+        id: sel
+        run: |
+          S=",$(echo "${{ github.event.inputs.slices }}" | tr -d ' '),"
+          T="${{ matrix.tag }}"
+          if [[ "$S" == *",all,"* || "$S" == *",$T,"* || "$S" == *",$((10#$T)),"* ]]; then echo "run=1" >> "$GITHUB_OUTPUT"; else echo "run=0" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.sel.outputs.run == '1'
+      - uses: actions/setup-node@v4
+        if: steps.sel.outputs.run == '1'
+        with:
+          node-version: 22
+      - name: unpack
+        if: steps.sel.outputs.run == '1'
+        run: |
+          mkdir proj
+          unzip -q salted_v4.zip -d proj
+      - name: install
+        if: steps.sel.outputs.run == '1'
+        working-directory: proj
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund @sparticuz/chromium@158.0.0
+          bash scripts/make-wrapper.sh
+      - name: render frames ${{ matrix.a }}-${{ matrix.b }}
+        if: steps.sel.outputs.run == '1'
+        working-directory: proj
+        run: |
+          C=$(( $(nproc) >= 4 ? 2 : 1 )); echo "cores: $(nproc) -> concurrency $C"
+          npx remotion render src/index.ts BridgeShort part_${{ matrix.tag }}.mp4 --frames=${{ matrix.a }}-${{ matrix.b }} --scale=0.6666666666666666 --props='{"post":{"dpr":0.6666666666666666}}' --gl=angle --browser-executable="$PWD/chromium-wrapper.sh" --concurrency=$C --codec=h264 --crf=18 --pixel-format=yuv420p --muted --timeout=900000 --max-retries=3 --log=warn
+          ls -la part_${{ matrix.tag }}.mp4
+      - uses: actions/upload-artifact@v4
+        if: steps.sel.outputs.run == '1'
+        with:
+          name: part-${{ matrix.tag }}
+          path: proj/part_${{ matrix.tag }}.mp4
+
+  join:
+    needs: render
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack audio
+        run: |
+          mkdir proj
+          unzip -q salted_v4.zip -d proj
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: part-*
+          merge-multiple: true
+          path: newparts
+      - name: collect all 20 slices
+        run: |
+          mkdir -p parts oldparts newparts
+          cp newparts/part_*.mp4 parts/ 2>/dev/null || true
+          missing() { M=""; for i in $(seq -w 0 19); do [ -f "parts/part_$i.mp4" ] || M="$M $i"; done; echo "$M"; }
+          if [ -n "$(missing)" ]; then
+            OLD="${{ github.event.inputs.old_run_id }}"
+            if [ -z "$OLD" ]; then OLD=$(gh run list --workflow render_v6.yml --limit 10 --json databaseId -q '.[].databaseId' | grep -v "^${{ github.run_id }}$" | head -1); fi
+            echo "taking missing slices from earlier run: $OLD"
+            if [ -n "$OLD" ]; then gh run download "$OLD" --dir oldparts --pattern 'part-*' || true; fi
+            find oldparts -name 'part_*.mp4' | while read f; do b=$(basename "$f"); [ -f "parts/$b" ] || cp "$f" "parts/$b"; done
+          fi
+          ls parts | sort
+          if [ -n "$(missing)" ]; then echo "MISSING slices:$(missing)  -> run render-v6 again with slices = those numbers"; exit 1; fi
+      - name: join slices and add the sound
+        run: |
+          for f in $(ls parts | sort); do echo "file 'parts/$f'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -i proj/mix.m4a -map 0:v -map 1:a -c:v copy -c:a copy -shortest salted_short_720p.mp4
+          ffprobe -v error -show_entries format=duration:stream=width,height,nb_frames -of default=nw=1 salted_short_720p.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: salted-short-720p
+          path: salted_short_720p.mp4
