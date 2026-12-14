@@ -1,0 +1,53 @@
+name: join-v7
+# Joins the 20 finished slices of the latest render-v6 run with the sound. No rendering. Needs salted_v4.zip in the repo root.
+# Result: artifact "salted-short-720p".
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "optional: run id of the render-v6 run (empty = latest render-v6 run)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  join:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -version | head -1
+      - name: unpack audio
+        run: |
+          mkdir proj
+          unzip -q salted_v4.zip -d proj
+          ls -la proj/mix.m4a
+      - name: download the 20 slices
+        run: |
+          OLD="${{ github.event.inputs.run_id }}"
+          if [ -z "$OLD" ]; then OLD=$(gh run list --workflow render_v6.yml --limit 1 --json databaseId -q '.[0].databaseId'); fi
+          echo "taking slices from run $OLD"
+          mkdir -p oldparts parts
+          gh run download "$OLD" --dir oldparts --pattern 'part-*'
+          find oldparts -name 'part_*.mp4' -exec cp {} parts/ \;
+          ls -la parts | sort
+          M=""; for i in $(seq -w 0 19); do [ -f "parts/part_$i.mp4" ] || M="$M $i"; done
+          if [ -n "$M" ]; then echo "MISSING slices:$M"; exit 1; fi
+      - name: join slices and add the sound
+        run: |
+          for f in $(ls parts | sort); do echo "file 'parts/$f'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -i proj/mix.m4a -map 0:v -map 1:a -c:v copy -c:a copy -shortest salted_short_720p.mp4
+          ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,nb_frames -of default=nw=1 salted_short_720p.mp4
+          ls -la salted_short_720p.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: salted-short-720p
+          path: salted_short_720p.mp4
